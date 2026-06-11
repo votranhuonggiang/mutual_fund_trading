@@ -1,0 +1,318 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{fancyvrb}
+\usepackage{longtable}
+\usepackage{pdflscape}
+
+\title{Machine-Learning Rotation Strategy for Vietnamese Equity Mutual Funds}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Problem and Constraints}
+This project studies whether a machine-learning rotation strategy can improve portfolio selection among Vietnamese equity mutual funds after realistic trading costs. The target investor is not a high-risk stock trader, but rather an investor with lower risk appetite who still seeks returns above a standard bank deposit. In that sense, the relevant practical question is whether a disciplined mutual-fund rotation strategy can offer a middle ground between deposit-like conservatism and full direct equity exposure.
+
+Several constraints materially shape the problem. First, fund subscription and redemption fees are non-trivial and can easily destroy alpha if turnover is too high. Second, the effective investable universe is relatively small after filtering for data history and quality. Third, the strategy must operate on a periodic rebalance schedule rather than continuous trading. Fourth, the strategy should remain understandable and operationally realistic for an investor who may prefer mutual funds precisely because they are simpler and less stressful than direct stock trading. Consequently, the research problem is best understood as a joint prediction-and-execution problem rather than a pure classification task.
+
+\section{Research Method}
+The raw inputs are daily fund and benchmark prices, aggregated to monthly observations for model construction. The investable universe is limited to active equity funds with sufficient history and acceptable missing-data characteristics. Fund-specific fee schedules are incorporated directly into the backtest.
+
+Feature engineering was designed to extract medium-horizon information from monthly fund behavior rather than to forecast short-term noise. The main feature groups are:
+\begin{itemize}
+    \item \textbf{Momentum features}: trailing returns over multiple windows, such as 3-month, 6-month, and 12-month return.
+    \item \textbf{Risk features}: rolling volatility and downside behavior over medium windows.
+    \item \textbf{Drawdown features}: maximum drawdown over recent history to capture capital-loss severity.
+    \item \textbf{Relative-strength features}: fund performance relative to VNINDEX, intended to measure whether a fund is outperforming or lagging the broader market.
+    \item \textbf{Risk-adjusted features}: simple ratios such as Sharpe-like or Sortino-like indicators derived from trailing return and volatility information.
+\end{itemize}
+
+Illustrative examples include:
+\[
+\text{ret}_{i,t}^{(k)}=\frac{P_{i,t}}{P_{i,t-k}}-1,
+\qquad
+\sigma_{i,t}^{(k)}=\sqrt{\frac{1}{k}\sum_{j=1}^{k}\left(r_{i,t-j}-\bar r_{i,t}^{(k)}\right)^2},
+\]
+where $k$ is the trailing lookback window in months. Relative-strength features were constructed by comparing the fund's trailing return with the corresponding VNINDEX return over the same window.
+
+The purpose of this feature set was to summarize persistence, instability, and market-relative quality in a compact tabular representation suitable for walk-forward machine-learning estimation.
+
+The primary target variable is the forward holding-period return
+\[
+r^{(H)}_{i,t}=\frac{P_{i,t+H}}{P_{i,t}}-1,
+\]
+where $H$ is the forecast horizon in months. The best-performing specification uses $H=4$ in order to align the prediction horizon with the portfolio review cycle.
+
+The final ranking model is a single Gradient Boosting classifier using price-based features such as momentum, volatility, drawdown, and relative strength versus VNINDEX. Gradient Boosting constructs the predictive function as an additive sequence of shallow decision trees, where each new tree is fit to the residual errors left by the previous stage. This architecture is well suited to the present dataset because it can capture threshold effects and interactions across features without requiring a very large sample. In practical terms, it can learn patterns such as ``high medium-term momentum is attractive only when recent drawdown is moderate'' or ``relative strength is more informative when volatility remains controlled,'' which are difficult for a linear classifier to represent directly.
+
+Gradient Boosting was retained because it produced the strongest out-of-sample portfolio results among the tested classical models, including Logistic Regression, Random Forest, LightGBM, and XGBoost. Its advantage was not simply higher pointwise classification quality, but stronger economic usefulness after portfolio construction and fees. Logistic Regression was generally too restrictive for the nonlinear structure of the feature space. Random Forest was more flexible, but its averaged voting mechanism produced rankings that were less sharp for concentrated portfolio selection. LightGBM and XGBoost were also tested, but in this relatively small cross-sectional setting they did not deliver a ranking improvement sufficient to offset turnover and implementation cost. By contrast, Gradient Boosting provided the most effective balance between nonlinear fit, robustness, and turnover-aware ranking quality.
+
+Relative to the alternatives, its practical advantage was therefore the quality of the induced ranking rather than raw complexity. The strategy ultimately depends on ordering a small number of funds correctly, not on maximizing a generic machine-learning score in isolation. Gradient Boosting generated a ranking that was more stable across rebalance dates and more consistent with the fee-adjusted objective. The final ranking score is defined as
+\[
+\text{Score}_{i,t}
+= 0.50\,p^{\text{dep}}_{i,t}
++ 0.35\,p^{\text{vni}}_{i,t}
++ 0.15\,a_{i,t},
+\]
+where $p^{\text{dep}}_{i,t}$ is the estimated probability of outperforming deposit, $p^{\text{vni}}_{i,t}$ is the estimated probability of outperforming VNINDEX, and $a_{i,t}$ is an auxiliary confidence term.
+
+Portfolio net return is computed as
+\[
+R^{\text{net}}_t=\sum_{i=1}^{N} w_{i,t}r_{i,t}-c_t,
+\]
+where $w_{i,t}$ is the portfolio weight, $r_{i,t}$ is the realized fund return, and $c_t$ denotes transaction cost. Backtesting is conducted on an out-of-sample basis, with portfolio rules applied exactly as specified.
+
+The research process then compared alternative choices for forecast horizon, rebalance interval, number of funds, turnover discipline, weighting method, and model family. The purpose was not to maximize in-sample fit, but to identify a robust net-of-fees strategy that could realistically serve deposit-oriented investors seeking higher expected return.
+
+\section{Best Strategy Found}
+The strongest verified strategy is a concentrated two-fund portfolio with the following design:
+\begin{itemize}
+    \item Model: Gradient Boosting
+    \item Forecast horizon: 4 months
+    \item Rebalance interval: every 4 months
+    \item Portfolio size: top 2 funds
+    \item Weights: equal weight
+    \item Execution rule: sticky turnover control, without forced full liquidation at each rebalance
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lr}
+\toprule
+Metric & Value \\
+\midrule
+Cumulative return & 80.68\% \\
+Annualized return & 21.15\% \\
+Annualized volatility & 16.48\% \\
+Sharpe ratio & 1.256 \\
+Max drawdown & -14.13\% \\
+Total transaction cost & 9.50\% \\
+Average selected funds & 2.0 \\
+\bottomrule
+\end{tabular}
+\caption{Performance of the best verified strategy.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lr}
+\toprule
+Series & Cumulative return \\
+\midrule
+ML strategy & 80.68\% \\
+Deposit benchmark & 23.20\% \\
+VNINDEX & 81.62\% \\
+\bottomrule
+\end{tabular}
+\caption{Out-of-sample cumulative return comparison.}
+\end{table}
+
+The strategy clearly outperforms the deposit benchmark and finishes only 0.94 percentage points below VNINDEX over the test period. This is the strongest overall result obtained in the project and represents the most attractive balance between return enhancement and implementation discipline.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/top2_rerun_4m4m/cumulative_return.png}
+\caption{Cumulative return of the best two-fund strategy.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/top2_rerun_4m4m/drawdown_curve.png}
+\caption{Drawdown path of the best two-fund strategy.}
+\end{figure}
+
+\section{Why It Worked}
+The strongest result was obtained through structural improvements rather than additional model complexity.
+
+First, forecast horizon and rebalance horizon were aligned. Earlier variants used shorter prediction targets with longer realized holding periods, which created an implementation mismatch. The 4-month / 4-month specification materially reduced this problem.
+
+Second, the portfolio was made more concentrated. Moving from three funds to two increased exposure to the highest-ranked opportunities and improved return capture.
+
+Third, turnover was controlled through sticky execution rules. Positions were not liquidated mechanically at each rebalance date. This substantially reduced fee drag relative to high-churn alternatives and preserved more of the signal's gross alpha.
+
+Finally, the ranking logic was simplified. Weak regression-style expected return inputs were removed from the final score, leaving a cleaner benchmark-oriented ranking function. This simplification improved stability and made the strategy easier to justify to a more conservative investor base.
+
+\section{Why Alternatives Failed}
+Several alternative designs were tested and found to be inferior.
+
+\begin{itemize}
+    \item High-turnover variants underperformed because transaction costs rose sharply and offset predictive gains.
+    \item Forced full liquidation at each rebalance produced substantially weaker net results under both 3-month and 4-month schedules.
+    \item Broader portfolios diluted the signal. In this dataset, concentration was more effective than wider diversification.
+    \item More complex model branches, including optional deep-learning experiments, did not improve out-of-sample performance.
+    \item HRP and related weighting changes did not outperform simple equal weighting for such a small selected basket.
+\end{itemize}
+
+These results indicate that the main bottleneck was not lack of model complexity, but rather the interaction between signal strength, turnover, and fee structure. In other words, many variants failed not because the prediction model was too simple, but because they were too expensive or too unstable to suit the practical objective.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/top2_rerun_4m4m/transaction_cost_over_time.png}
+\caption{Transaction-cost accumulation over time.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/top2_rerun_4m4m/fund_selection_timeline.png}
+\caption{Fund selection timeline for the best strategy.}
+\end{figure}
+
+\section{Practical Implications}
+From an implementation perspective, the best strategy should be interpreted as a periodic decision rule rather than a static list of funds. At each rebalance date, the model must be rerun using the most recent available data. Historical portfolio-weight files are therefore records of backtest decisions, not fixed future instructions.
+
+For investors with lower risk appetite, the main practical appeal of this framework is that it remains within mutual funds rather than requiring direct stock picking, while still aiming to improve on deposit returns. It is therefore more appropriate as a structured allocation rule for conservative-to-moderate investors than as a high-frequency trading system.
+
+If operational policy requires a shorter review cycle, the best 3-month rebalance alternative remains viable, but it is weaker than the best 4-month specification. That version used a 3-month forecast horizon, a 3-month rebalance interval, and a minimum holding period of 4 months, and delivered a cumulative return of 67.09\%.
+
+The broader implication of the project is that implementation discipline matters at least as much as prediction. In this setting, correct horizon alignment, concentration, and turnover restraint were the decisive sources of performance.
+
+\appendix
+\section*{Appendix}
+
+\subsection*{Performance of the Best 3-Fund, 3-Month Rebalance Strategy}
+
+For reference, the main performance metrics of the best 3-fund, 3-month rebalance strategy are reported below.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lr}
+\toprule
+Metric & Value \\
+\midrule
+Cumulative return & 67.09\% \\
+Annualized return & 17.60\% \\
+Annualized volatility & 19.39\% \\
+Sharpe ratio & 0.942 \\
+Max drawdown & -18.79\% \\
+Total transaction cost & 15.17\% \\
+Average selected funds & 3.0 \\
+\bottomrule
+\end{tabular}
+\caption{Performance of the best 3-fund, 3-month rebalance strategy.}
+\end{table}
+
+The following appendix figures report the same two diagnostics for the best 3-fund, 3-month rebalance strategy: transaction-cost accumulation over time and the corresponding fund-selection timeline.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/best3m_appendix/cumulative_return.png}
+\caption{Cumulative return of the best 3-fund, 3-month rebalance strategy.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/best3m_appendix/transaction_cost_over_time.png}
+\caption{Transaction-cost accumulation over time for the best 3-fund, 3-month rebalance strategy.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{outputs/charts/best3m_appendix/fund_selection_timeline.png}
+\caption{Fund selection timeline for the best 3-fund, 3-month rebalance strategy.}
+\end{figure}
+
+\subsection*{Rebalance-by-Rebalance Return Breakdown of the Best Two-Fund Strategy}
+
+The following table reports the realized contribution of each selected fund over every rebalance window for the best overall strategy. The final row is a partial holding window because the saved backtest ends at January 2026 rather than after a full four-month cycle.
+
+\begin{landscape}
+\scriptsize
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{llllrrr}
+\caption{Rebalance-by-rebalance return breakdown of the best two-fund strategy.}\\
+\toprule
+Rebalance date & Holding window end & Selected funds & Per-fund cumulative return over holding window & Gross portfolio return & Net portfolio return & Transaction cost \\
+\midrule
+\endfirsthead
+\toprule
+Rebalance date & Holding window end & Selected funds & Per-fund cumulative return over holding window & Gross portfolio return & Net portfolio return & Transaction cost \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+2023-01-31 & 2023-04-30 & VCBF-BCF, VNDAF & VCBF-BCF +2.61\%, VNDAF +5.97\% & +4.30\% & +4.30\% & 0.00\% \\
+2023-05-31 & 2023-08-31 & DCDE, VCBF-BCF & DCDE +23.47\%, VCBF-BCF +20.24\% & +21.87\% & +20.70\% & 1.00\% \\
+2023-09-30 & 2023-12-31 & DCDE, DCDS & DCDE -1.22\%, DCDS -2.16\% & -1.69\% & -2.70\% & 1.00\% \\
+2024-01-31 & 2024-04-30 & DCDS, VCBF-BCF & DCDS +10.50\%, VCBF-BCF +10.82\% & +10.68\% & +9.88\% & 0.75\% \\
+2024-05-31 & 2024-08-31 & DCDS, VEOF & DCDS +10.70\%, VEOF +8.43\% & +9.57\% & +8.55\% & 1.00\% \\
+2024-09-30 & 2024-12-31 & VCBF-BCF, VEOF & VCBF-BCF +4.47\%, VEOF +3.12\% & +3.80\% & +3.03\% & 0.75\% \\
+2025-01-31 & 2025-04-30 & MBVF, VEOF & MBVF -1.34\%, VEOF -12.73\% & -7.13\% & -8.07\% & 1.00\% \\
+2025-05-31 & 2025-08-31 & VCBF-BCF, VNDAF & VCBF-BCF +30.38\%, VNDAF +29.55\% & +29.99\% & +27.55\% & 2.00\% \\
+2025-09-30 & 2025-12-31 & DCDS, VCBF-BCF & DCDS -2.07\%, VCBF-BCF +1.29\% & -0.39\% & -1.40\% & 1.00\% \\
+2026-01-31 & 2026-01-31 & DCDS, VESAF & DCDS +1.40\%, VESAF +8.23\% & +4.82\% & +3.82\% & 1.00\% \\
+\end{longtable}
+\normalsize
+\end{landscape}
+
+\subsection*{Fee Schedule}
+\begin{landscape}
+\scriptsize
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{llllllllll}
+\caption{Fund fee schedule used in the backtest.}\\
+\toprule
+Fund & Buy fee & Sell fee $<1$m & Sell fee 1--3m & Sell fee 3--6m & Sell fee 6--9m & Sell fee 9--12m & Sell fee 12--18m & Sell fee 18--24m & Sell fee $>24$m \\
+\midrule
+\endfirsthead
+\toprule
+Fund & Buy fee & Sell fee $<1$m & Sell fee 1--3m & Sell fee 3--6m & Sell fee 6--9m & Sell fee 9--12m & Sell fee 12--18m & Sell fee 18--24m & Sell fee $>24$m \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+MBVF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.01 & 0.01 & 0 \\
+DCDS & 0.00\% & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0.005 & 0.005 & 0 \\
+DCDE & 0.00\% & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0.005 & 0.005 & 0 \\
+VNDAF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.01 & 0.01 & 0 \\
+MAFBAL & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.01 & 0 & 0 \\
+CAF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0 & 0 & 0 \\
+BVFED & 0.33\% & 0.005 & 0.005 & 0.003 & 0 & 0 & 0 & 0 & 0 \\
+BVPF & 0.33\% & 0.005 & 0.005 & 0.004 & 0.003 & 0.003 & 0 & 0 & 0 \\
+MAFEQI & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.01 & 0 & 0 \\
+VCAMBF & 0.50\% & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 & 0.005 & 0.005 & 0 \\
+ENF & 1.50\% & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0 & 0 \\
+MAGEF & 0.75\% & 0.0125 & 0.0125 & 0.0125 & 0.0125 & 0.0125 & 0 & 0 & 0 \\
+VIBF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 \\
+VEOF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 \\
+VESAF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 \\
+SSI-SCA & 0.50\% & 0.0125 & 0.0125 & 0.0125 & 0.0125 & 0.0125 & 0.0075 & 0.0075 & 0 \\
+VCBF-TBF & 0.00\% & 0.03 & 0.02 & 0.02 & 0.02 & 0.02 & 0.005 & 0.005 & 0 \\
+VCBF-BCF & 0.00\% & 0.03 & 0.02 & 0.02 & 0.02 & 0.02 & 0.005 & 0.005 & 0 \\
+VCBF-MGF & 0.00\% & 0.03 & 0.02 & 0.02 & 0.02 & 0.02 & 0.005 & 0.005 & 0 \\
+TBLF & 0.50\% & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 \\
+VLGF & 1.00\% & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+NTPPF & 0.00\% & 0.01 & 0.01 & 0.01 & 0.0075 & 0.005 & 0 & 0 & 0 \\
+UVEEF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0 \\
+GFM-VIF & 0.00\% & 0.015 & 0.015 & 0.01 & 0.005 & 0.005 & 0 & 0 & 0 \\
+VMEEF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 \\
+PHVSF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 & 0.005 & 0 \\
+VDEF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 \\
+TCGF & 0.00\% & 0.005 & 0.005 & 0.005 & 0.005 & 0.005 & 0.0035 & 0.0035 & 0.002 \\
+LHCDF & 0.00\% & 0.005 & 0.005 & 0.005 & 0.003 & 0.0015 & 0 & 0 & 0 \\
+VCAMDF & 0.50\% & 0.01 & 0.01 & 0.01 & 0.01 & 0.01 & 0.005 & 0.005 & 0 \\
+UVDIF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0 \\
+MDI & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.01 & 0 & 0 \\
+PBIF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.015 & 0.01 & 0.005 & 0 & 0 \\
+TCEF & 0.00\% & 0.01 & 0.01 & 0.01 & 0.0075 & 0.005 & 0 & 0 & 0 \\
+TCFF & 0.00\% & 0.01 & 0.01 & 0.005 & 0 & 0 & 0 & 0 & 0 \\
+FVEF & 0.00\% & 0.015 & 0.015 & 0.015 & 0.01 & 0.01 & 0.0075 & 0.0075 & 0.005 \\
+BMFF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.01 & 0.01 & 0 \\
+EVESG & 0.00\% & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0.015 & 0 & 0 \\
+GDEGF & 0.00\% & 0.012 & 0.012 & 0.012 & 0.012 & 0.012 & 0.005 & 0.005 & 0 \\
+KDEF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0.005 & 0.005 & 0 \\
+VCBF-AIF & 0.00\% & 0.03 & 0.02 & 0.02 & 0.02 & 0.02 & 0.005 & 0.005 & 0 \\
+SSI-EF & 0.00\% & 0.02 & 0.02 & 0.02 & 0.02 & 0.02 & 0.015 & 0.015 & 0 \\
+RVPIF & 0.00\% & 0.005 & 0.005 & 0.005 & 0.005 & 0.005 & 0.003 & 0.003 & 0 \\
+\end{longtable}
+\normalsize
+\end{landscape}
+
+\end{document}

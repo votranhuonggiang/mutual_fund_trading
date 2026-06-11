@@ -1,0 +1,7 @@
+matplotlib
+numpy
+pandas
+python-dotenv
+requests
+scipy
+scikit-learn
